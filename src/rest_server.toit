@@ -10,6 +10,9 @@ import system.trace
 
 OPTIONS ::= "OPTIONS"
 
+/** The maximum time that the server skips the rest of a request after it was handled. */
+DRAIN_TIMEOUT_ ::= Duration --s=5
+
 /**
 A server that handles REST requests.
 
@@ -157,8 +160,11 @@ class RestServer:
       // Finish the response before closing the connection. If there is data that wasn't
       // read, closing the connection resets it, and the client could lose the response.
       res.close
-      req.drain
-      res.detach.close
+      // The server only handles one connection at a time, so don't wait too long for a client
+      // that stopped sending.
+      catch: with_timeout DRAIN_TIMEOUT_: req.drain
+      // Throws if there was an error and the connection is already closed.
+      catch: res.detach.close
 
   s404_ req/Request resp/ResponseWriter:
     logger_.info "Path look up failed for $req.method $req.path"

@@ -59,6 +59,15 @@ main:
 
     client.close
 
+  // A client that doesn't send its whole request doesn't block the server forever.
+  stalled := network.tcp-connect "localhost" port
+  stalled.out.write "POST /ignored HTTP/1.1\r\nContent-Length: 5\r\n\r\nab"
+  client := http.Client network
+  with-timeout --ms=20_000:
+    expect-response 200 "OK\n" (client.get --host="localhost" --port=port --path="/hello")
+  client.close
+  stalled.close
+
   rest.close
   network.close
 
