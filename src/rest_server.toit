@@ -10,6 +10,9 @@ import system.trace
 
 OPTIONS ::= "OPTIONS"
 
+/** The maximum time that the server skips the rest of a request after it was handled. */
+DRAIN_TIMEOUT_ ::= Duration --s=5
+
 /**
 A server that handles REST requests.
 
@@ -122,19 +125,21 @@ class RestServer:
 
   run_ socket/tcp.ServerSocket --on_error/Lambda --trace/bool -> Task:
     return task::
-      e := catch --trace=trace:
-        server_.listen socket :: | req res |
-          dispatch_ req res
-      critical_do:
-        completed_latch_.set 1
-        if e != CANCELED_ERROR: on_error.call e
+      try:
+        e := catch --trace=trace:
+          server_.listen socket :: | req res |
+            dispatch_ req res
+        on_error.call e
+      finally:
+        // The 'catch' doesn't catch the cancelation of the task in $close.
+        critical_do: completed_latch_.set 1
 
   split_path_in_add_ path/string:
     path_elements := path.split "/"
     if path_elements.size < 2 or path_elements[0] != "": throw "Request paths must start with a /"
     return path_elements[1..]
 
-  dispatch_ req/Request res/ResponseWriter:
+  dispatch_ req/RequestIncoming res/ResponseWriter:
     rest_request :=  RestRequest.private_ req
     if not log_control_ or (log_control_.call rest_request):
       logger_.info "Received $req.method request for path $req.path"
@@ -152,7 +157,14 @@ class RestServer:
       if not result:
         s404_ req res
     finally:
-      res.detach.close
+      // Finish the response before closing the connection. If there is data that wasn't
+      // read, closing the connection resets it, and the client could lose the response.
+      res.close
+      // The server only handles one connection at a time, so don't wait too long for a client
+      // that stopped sending.
+      catch: with_timeout DRAIN_TIMEOUT_: req.drain
+      // Throws if there was an error and the connection is already closed.
+      catch: res.detach.close
 
   s404_ req/Request resp/ResponseWriter:
     logger_.info "Path look up failed for $req.method $req.path"
@@ -277,7 +289,7 @@ class RestResponse:
       http_res.headers.set "Content-Length" "$body.size"
 
     http_res.write_headers code
-    http_res.write body
+    http_res.out.write body
 
 
 
